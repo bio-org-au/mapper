@@ -83,27 +83,98 @@ tasks.withType(Test) {
     dependsOn(createTestDb)
 }
 
-task dockerPublish() {
-    dependsOn(assemble)
-    doFirst {
-        exec {
-            workingDir(projectDir)
-            ignoreExitValue(true)
-            commandLine 'docker', 'image', 'rm', 'nsl-mapper'
-        }
+// ---------------------------------------------------------------------------
+// Container build and push
+//
+//   ./gradlew dockerBuild   # build the image locally for the target platform
+//   ./gradlew dockerPush    # build and push it to ECR
+//   ./gradlew dockerTag     # print the tag (dockerImageTag is an alias)
+//
+// Tag format: <app-version>-<build-counter>-<short-git-sha>
+//   TeamCity:  -PbuildNumber=%build.counter% -PgitSha=%build.vcs.number%
+//   Local:     falls back to a timestamp, e.g. 2.2-local-20261218-101500
+//
+// Overridable with, for example:
+//   -PdockerTag=2.2-test1
+//   -PdockerPlatform=linux/amd64
+//   -PdockerRegistry=420181724456.dkr.ecr.ap-southeast-2.amazonaws.com
+// ---------------------------------------------------------------------------
+
+def dockerRegistry = project.findProperty('dockerRegistry') ?: '420181724456.dkr.ecr.ap-southeast-2.amazonaws.com'
+def dockerRegion = project.findProperty('dockerRegion') ?: 'ap-southeast-2'
+def dockerRepository = project.findProperty('dockerRepository') ?: 'nsl-mapper'
+def dockerPlatform = project.findProperty('dockerPlatform') ?: 'linux/arm64'
+def buildNumber = project.findProperty('buildNumber') ?: "local-${new Date().format('yyyyMMdd-HHmmss')}"
+def gitSha = project.findProperty('gitSha')
+def dockerTag = project.findProperty('dockerTag') ?:
+        [version.toString(), buildNumber.toString(), gitSha?.toString()?.take(7)].findAll().join('-')
+def dockerImage = "${dockerRegistry}/${dockerRepository}:${dockerTag}"
+
+tasks.register('dockerContext', Sync) {
+    description = 'Stages the war, entrypoint and Dockerfile for the container build.'
+    dependsOn tasks.named('war')
+    into layout.buildDirectory.dir('docker')
+    from('Dockerfile.prod') {
+        rename { 'Dockerfile' }
     }
+    from('docker-entrypoint.sh')
+    from(tasks.named('war')) {
+        include 'nsl#mapper.war'
+    }
+}
+
+tasks.register('dockerImageName') {
+    description = 'Prints the image reference dockerBuild/dockerPush will use.'
+    group = 'publish'
     doLast {
-        exec {
-            workingDir(projectDir)
-            commandLine 'docker', 'build', '--tag=nsl-mapper', '.'
-        }
-        exec {
-            workingDir(projectDir)
-            commandLine "docker", "tag", "nsl-mapper", "biodiversity/nsl-mapper:${version}"
-        }
-        exec {
-            workingDir(projectDir)
-            commandLine "docker", "push", "biodiversity/nsl-mapper:${version}"
-        }
+        println dockerImage
+    }
+}
+
+tasks.register('dockerTag') {
+    description = 'Prints the image tag dockerBuild/dockerPush will use.'
+    group = 'publish'
+    doLast {
+        println dockerTag
+    }
+}
+
+tasks.register('dockerImageTag') {
+    description = 'Prints the image tag (alias for dockerTag).'
+    group = 'publish'
+    doLast {
+        println dockerTag
+    }
+}
+
+tasks.register('dockerBuild', Exec) {
+    description = 'Builds the container image locally for the target platform.'
+    group = 'build'
+    dependsOn tasks.named('dockerContext')
+    def contextDir = layout.buildDirectory.dir('docker').get().asFile.absolutePath
+    commandLine 'docker', 'buildx', 'build',
+            '--platform', dockerPlatform,
+            '--load',
+            '--tag', dockerImage,
+            contextDir
+    doLast {
+        println "Built ${dockerImage} (${dockerPlatform})"
+    }
+}
+
+tasks.register('dockerLogin', Exec) {
+    description = 'Refreshes the ECR authentication token (valid for 12 hours).'
+    group = 'publish'
+    commandLine 'sh', '-c',
+            "aws ecr get-login-password --region ${dockerRegion} | docker login --username AWS --password-stdin ${dockerRegistry}"
+}
+
+tasks.register('dockerPush', Exec) {
+    description = 'Builds and pushes the container image to ECR.'
+    group = 'publish'
+    dependsOn tasks.named('dockerBuild'), tasks.named('dockerLogin')
+    commandLine 'docker', 'push', dockerImage
+    doLast {
+        println "Pushed ${dockerImage}"
     }
 }

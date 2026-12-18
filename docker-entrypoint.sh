@@ -1,0 +1,69 @@
+#!/bin/sh
+#
+# Runtime entrypoint for the NSL Mapper Tomcat container.
+#
+# Config lookup mirrors nsl-services:
+#
+#   app-config is a symlink to /efs/app, created in the Dockerfile
+#   ./app-config/<APP_NAME>/nsl-mapper-config-mn.groovy
+#   ./app-config/<APP_NAME>/mapper.env
+#
+# APP_NAME, CONTAINER_NAME and PORT are set by the ECS task definition.
+#
+# mapper.env supplies the variables the app reads with System.getenv():
+# DATABASE_USER, DATABASE_PASSWORD, DATABASE_URL, BASE_DOMAIN,
+# DOMAIN_PREFIX, DOMAIN_PREFIX_DASH, MAPPER_JWT_REF_SECRET,
+# MAPPER_JWT_ACC_SECRET.
+
+set -eu
+
+: "${APP_NAME:?APP_NAME must be set by the task definition}"
+
+# Search path: the services layout (./app-config/<APP_NAME>/...), with the
+# relative and $HOME/.nsl locations as fallbacks. Micronaut splits the
+# comma-separated list and loads every file that exists.
+config_file="./nsl-mapper-config-mn.groovy,./app-config/${APP_NAME}/nsl-mapper-config-mn.groovy,${HOME:-/root}/.nsl/nsl-mapper-config-mn.groovy"
+
+# Source mapper.env from the first of the same locations that exists.
+for env_file in \
+  "./app-config/${APP_NAME}/mapper.env" \
+  "${HOME:-/root}/.nsl/mapper.env" \
+  "/efs/config/${APP_NAME}/mapper.env"
+do
+  if [ -f "$env_file" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    . "$env_file"
+    set +a
+    break
+  fi
+done
+
+# Warn if none of the config files exist; Micronaut skips missing entries.
+found=0
+for candidate in $(printf '%s' "$config_file" | tr ',' ' '); do
+  if [ -f "$candidate" ]; then
+    found=1
+    break
+  fi
+done
+
+if [ "$found" -eq 0 ]; then
+  echo "mapper-entrypoint: warning: no mapper config found in: $config_file" >&2
+fi
+
+# The app's logback config writes to ${user.home}/logs/mn-mapper.log, and
+# Tomcat writes its logs under CATALINA_BASE/logs. Both are on the shared
+# /srv volume where the existing fluent-mapper sidecar tails
+# /srv/<CONTAINER_NAME>/<APP_NAME>/logs.
+app_home="/srv/${CONTAINER_NAME:-tomcat}/${APP_NAME}"
+mkdir -p "$app_home/logs"
+rm -rf /usr/local/tomcat/logs
+ln -s "$app_home/logs" /usr/local/tomcat/logs
+
+JAVA_OPTS="${JAVA_OPTS:-} -Dmicronaut.config.files=$config_file -Duser.home=$app_home"
+export JAVA_OPTS
+
+echo "mapper-entrypoint: APP_NAME=$APP_NAME config=$config_file"
+
+exec catalina.sh run

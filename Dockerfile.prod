@@ -1,0 +1,46 @@
+# syntax=docker/dockerfile:1
+#
+# Deployment image for NSL Mapper, running the Micronaut servlet war in
+# Tomcat 9 (the same base image as nsl-services).
+#
+# Build and push with Gradle:
+#
+#   ./gradlew dockerPush    # stages this file, docker-entrypoint.sh and the
+#                           # war into build/docker, then builds and pushes
+#
+# The Gradle dockerContext task runs ./gradlew war and stages
+# build/libs/nsl#mapper.war as nsl#mapper.war in the build context. The war
+# name gives the context path /nsl/mapper, matching the ALB rules and health
+# check.
+#
+# Config lookup mirrors nsl-services:
+#
+#   app-config -> /efs/app        (symlink created below)
+#   ./app-config/<APP_NAME>/nsl-mapper-config-mn.groovy
+#   ./app-config/<APP_NAME>/mapper.env
+#
+# APP_NAME, CONTAINER_NAME and PORT are set by the ECS task definition.
+# mapper.env supplies the variables the app reads with System.getenv():
+# DATABASE_USER, DATABASE_PASSWORD, DATABASE_URL, BASE_DOMAIN,
+# DOMAIN_PREFIX, DOMAIN_PREFIX_DASH, MAPPER_JWT_REF_SECRET,
+# MAPPER_JWT_ACC_SECRET (currently set in the EFS run_mn.sh).
+#
+# The existing Dockerfile in this directory is the old Docker Hub build
+# (openjdk 8, fat jar); this is the deployment image.
+
+FROM public.ecr.aws/docker/library/tomcat:9-jdk17-corretto
+
+WORKDIR /usr/local/tomcat
+
+# Same config lookup layout as nsl-services.
+RUN ln -s /efs/app app-config
+
+# nsl#mapper.war deploys as context /nsl/mapper
+COPY nsl#mapper.war /usr/local/tomcat/webapps/
+
+COPY docker-entrypoint.sh /usr/local/bin/mapper-entrypoint
+RUN chmod 0755 /usr/local/bin/mapper-entrypoint
+
+EXPOSE 8080
+
+ENTRYPOINT ["/usr/local/bin/mapper-entrypoint"]
