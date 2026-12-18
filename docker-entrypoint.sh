@@ -20,9 +20,27 @@ set -eu
 : "${APP_NAME:?APP_NAME must be set by the task definition}"
 
 # Search path: the services layout (./app-config/<APP_NAME>/...), with the
-# relative and $HOME/.nsl locations as fallbacks. Micronaut splits the
-# comma-separated list and loads every file that exists.
-config_file="./nsl-mapper-config-mn.groovy,./app-config/${APP_NAME}/nsl-mapper-config-mn.groovy,${HOME:-/root}/.nsl/nsl-mapper-config-mn.groovy"
+# relative and $HOME/.nsl locations as fallbacks. Micronaut does NOT skip
+# missing entries in micronaut.config.files - a missing file aborts startup -
+# so pass only the files that actually exist.
+config_file=""
+for candidate in \
+  "./nsl-mapper-config-mn.groovy" \
+  "./app-config/${APP_NAME}/nsl-mapper-config-mn.groovy" \
+  "${HOME:-/root}/.nsl/nsl-mapper-config-mn.groovy"
+do
+  if [ -f "$candidate" ]; then
+    config_file="${config_file:+$config_file,}$candidate"
+  fi
+done
+
+if [ -z "$config_file" ]; then
+  echo "mapper-entrypoint: no mapper config found; looked for:" >&2
+  echo "  ./nsl-mapper-config-mn.groovy" >&2
+  echo "  ./app-config/${APP_NAME}/nsl-mapper-config-mn.groovy" >&2
+  echo "  ${HOME:-/root}/.nsl/nsl-mapper-config-mn.groovy" >&2
+  exit 1
+fi
 
 # Source mapper.env from the first of the same locations that exists.
 for env_file in \
@@ -47,19 +65,6 @@ done
 # External Tomcat owns the port (8080) and the context path (/nsl/mapper from
 # the war name). Do not pass the jar-era Micronaut server settings through.
 unset MICRONAUT_SERVER_PORT MICRONAUT_SERVER_CONTEXT_PATH
-
-# Warn if none of the config files exist; Micronaut skips missing entries.
-found=0
-for candidate in $(printf '%s' "$config_file" | tr ',' ' '); do
-  if [ -f "$candidate" ]; then
-    found=1
-    break
-  fi
-done
-
-if [ "$found" -eq 0 ]; then
-  echo "mapper-entrypoint: warning: no mapper config found in: $config_file" >&2
-fi
 
 # The app's logback config writes to ${user.home}/logs/mn-mapper.log, and
 # Tomcat writes its logs under CATALINA_BASE/logs. Both are on the shared
