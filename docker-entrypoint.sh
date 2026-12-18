@@ -32,12 +32,21 @@ for env_file in \
 do
   if [ -f "$env_file" ]; then
     set -a
+    # mapper.env may reference variables that are not set yet (the old
+    # run_mn.sh does JAVA_OPTS="$JAVA_OPTS ..."), so disable nounset while
+    # sourcing it.
+    set +u
     # shellcheck disable=SC1090
     . "$env_file"
+    set -u
     set +a
     break
   fi
 done
+
+# External Tomcat owns the port (8080) and the context path (/nsl/mapper from
+# the war name). Do not pass the jar-era Micronaut server settings through.
+unset MICRONAUT_SERVER_PORT MICRONAUT_SERVER_CONTEXT_PATH
 
 # Warn if none of the config files exist; Micronaut skips missing entries.
 found=0
