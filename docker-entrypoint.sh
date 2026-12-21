@@ -71,7 +71,9 @@ unset MICRONAUT_SERVER_PORT MICRONAUT_SERVER_CONTEXT_PATH
 # /srv volume where the existing fluent-mapper sidecar tails
 # /srv/<CONTAINER_NAME>/<APP_NAME>/logs.
 app_home="/srv/${CONTAINER_NAME:-tomcat}/${APP_NAME}"
-mkdir -p "$app_home/logs"
+# logs for logback and Tomcat, .nsl for CustomRefreshTokenPersistence's
+# $user.home/.nsl/refresh-tokens.txt
+mkdir -p "$app_home/logs" "$app_home/.nsl"
 rm -rf /usr/local/tomcat/logs
 ln -s "$app_home/logs" /usr/local/tomcat/logs
 
