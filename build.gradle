@@ -86,18 +86,24 @@ tasks.withType(Test) {
 // ---------------------------------------------------------------------------
 // Container build and push
 //
-//   ./gradlew dockerBuild   # build the image locally for the target platform
-//   ./gradlew dockerPush    # build and push it to ECR
-//   ./gradlew dockerTag     # print the tag (dockerImageTag is an alias)
+//   ./gradlew dockerBuild        # build locally (arm64, or -PdockerPlatform=linux/amd64)
+//   ./gradlew dockerPush         # build + push arm64 to ECR under <tag>
+//   ./gradlew dockerBuildAmd64   # build the x86 image locally
+//   ./gradlew dockerPushAmd64    # build + push x86 to ECR under <tag>-amd64
+//   ./gradlew dockerTag          # print the arm64 tag (dockerImageTag is an alias)
+//   ./gradlew dockerTagAmd64     # print the x86 tag
 //
 // Tag format: <app-version>-<build-counter>-<short-git-sha>
 //   TeamCity:  -PbuildNumber=%build.counter% -PgitSha=%build.vcs.number%
 //   Local:     falls back to a timestamp, e.g. 2.2-local-20261218-101500
 //
-// Overridable with, for example:
-//   -PdockerTag=2.2-test1
-//   -PdockerPlatform=linux/amd64
-//   -PdockerRegistry=420181724456.dkr.ecr.ap-southeast-2.amazonaws.com
+// The base tag can be supplied externally, which is how the amd64 build reuses
+// the arm64 build's tag (the amd64 tag is <base>-amd64):
+//   -PdockerTag=2.2-17-06a32b0        (or DOCKER_TAG=... in the environment)
+//
+// Other overrides:
+//   -PdockerPlatform=linux/amd64      (local dockerBuild only)
+//   -PdockerRegistry=...
 // ---------------------------------------------------------------------------
 
 def dockerRegistry = project.findProperty('dockerRegistry') ?: '420181724456.dkr.ecr.ap-southeast-2.amazonaws.com'
@@ -106,9 +112,16 @@ def dockerRepository = project.findProperty('dockerRepository') ?: 'nsl-mapper'
 def dockerPlatform = project.findProperty('dockerPlatform') ?: 'linux/arm64'
 def buildNumber = project.findProperty('buildNumber') ?: "local-${new Date().format('yyyyMMdd-HHmmss')}"
 def gitSha = project.findProperty('gitSha')
-def dockerTag = project.findProperty('dockerTag') ?:
+
+def externalTag = project.findProperty('dockerTag') ?: System.getenv('DOCKER_TAG') ?: System.getenv('TAG')
+if (externalTag != null && externalTag.toString().trim().isEmpty()) {
+    externalTag = null
+}
+def dockerTag = externalTag ? externalTag.toString().trim() :
         [version.toString(), buildNumber.toString(), gitSha?.toString()?.take(7)].findAll().join('-')
 def dockerImage = "${dockerRegistry}/${dockerRepository}:${dockerTag}"
+def dockerAmd64Tag = "${dockerTag}-amd64"
+def dockerAmd64Image = "${dockerRegistry}/${dockerRepository}:${dockerAmd64Tag}"
 
 tasks.register('dockerContext', Sync) {
     description = 'Stages the war, entrypoint and Dockerfile for the container build.'
@@ -124,15 +137,23 @@ tasks.register('dockerContext', Sync) {
 }
 
 tasks.register('dockerImageName') {
-    description = 'Prints the image reference dockerBuild/dockerPush will use.'
+    description = 'Prints the arm64 image reference dockerPush will use.'
     group = 'publish'
     doLast {
         println dockerImage
     }
 }
 
+tasks.register('dockerImageNameAmd64') {
+    description = 'Prints the x86 image reference dockerPushAmd64 will use.'
+    group = 'publish'
+    doLast {
+        println dockerAmd64Image
+    }
+}
+
 tasks.register('dockerTag') {
-    description = 'Prints the image tag dockerBuild/dockerPush will use.'
+    description = 'Prints the arm64 image tag dockerPush will use.'
     group = 'publish'
     doLast {
         println dockerTag
@@ -140,15 +161,23 @@ tasks.register('dockerTag') {
 }
 
 tasks.register('dockerImageTag') {
-    description = 'Prints the image tag (alias for dockerTag).'
+    description = 'Prints the arm64 image tag (alias for dockerTag).'
     group = 'publish'
     doLast {
         println dockerTag
     }
 }
 
+tasks.register('dockerTagAmd64') {
+    description = 'Prints the x86 image tag dockerPushAmd64 will use.'
+    group = 'publish'
+    doLast {
+        println dockerAmd64Tag
+    }
+}
+
 tasks.register('dockerBuild', Exec) {
-    description = 'Builds the container image locally for the target platform.'
+    description = 'Builds the container image locally for the target platform (default arm64).'
     group = 'build'
     dependsOn tasks.named('dockerContext')
     def contextDir = layout.buildDirectory.dir('docker').get().asFile.absolutePath
@@ -162,6 +191,21 @@ tasks.register('dockerBuild', Exec) {
     }
 }
 
+tasks.register('dockerBuildAmd64', Exec) {
+    description = 'Builds the x86 container image locally.'
+    group = 'build'
+    dependsOn tasks.named('dockerContext')
+    def contextDir = layout.buildDirectory.dir('docker').get().asFile.absolutePath
+    commandLine 'docker', 'buildx', 'build',
+            '--platform', 'linux/amd64',
+            '--load',
+            '--tag', dockerAmd64Image,
+            contextDir
+    doLast {
+        println "Built ${dockerAmd64Image} (linux/amd64)"
+    }
+}
+
 tasks.register('dockerLogin', Exec) {
     description = 'Refreshes the ECR authentication token (valid for 12 hours).'
     group = 'publish'
@@ -170,11 +214,31 @@ tasks.register('dockerLogin', Exec) {
 }
 
 tasks.register('dockerPush', Exec) {
-    description = 'Builds and pushes the container image to ECR.'
+    description = 'Builds and pushes the arm64 container image to ECR under <tag>.'
     group = 'publish'
-    dependsOn tasks.named('dockerBuild'), tasks.named('dockerLogin')
-    commandLine 'docker', 'push', dockerImage
+    dependsOn tasks.named('dockerContext'), tasks.named('dockerLogin')
+    def contextDir = layout.buildDirectory.dir('docker').get().asFile.absolutePath
+    commandLine 'docker', 'buildx', 'build',
+            '--platform', 'linux/arm64',
+            '--push',
+            '--tag', dockerImage,
+            contextDir
     doLast {
-        println "Pushed ${dockerImage}"
+        println "Pushed ${dockerImage} (linux/arm64)"
+    }
+}
+
+tasks.register('dockerPushAmd64', Exec) {
+    description = 'Builds and pushes the x86 container image to ECR under <tag>-amd64.'
+    group = 'publish'
+    dependsOn tasks.named('dockerContext'), tasks.named('dockerLogin')
+    def contextDir = layout.buildDirectory.dir('docker').get().asFile.absolutePath
+    commandLine 'docker', 'buildx', 'build',
+            '--platform', 'linux/amd64',
+            '--push',
+            '--tag', dockerAmd64Image,
+            contextDir
+    doLast {
+        println "Pushed ${dockerAmd64Image} (linux/amd64)"
     }
 }
