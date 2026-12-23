@@ -77,7 +77,7 @@ mkdir -p "$app_home/logs" "$app_home/.nsl"
 rm -rf /usr/local/tomcat/logs
 ln -s "$app_home/logs" /usr/local/tomcat/logs
 
-JAVA_OPTS="${JAVA_OPTS:-} -Dmicronaut.config.files=$config_file -Duser.home=$app_home -Xms512m -Xmx1024m"
+JAVA_OPTS="${JAVA_OPTS:-} -Dmicronaut.config.files=$config_file -Duser.home=$app_home"
 export JAVA_OPTS
 
 echo "mapper-entrypoint: APP_NAME=$APP_NAME config=$config_file"
