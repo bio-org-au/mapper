@@ -54,4 +54,4 @@ datasources:
     driverClassName: org.postgresql.Driver
     autoCommit: false
     schema: mapper
-    socketTimeout: 30
+    socketTimeout: 180

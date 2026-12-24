@@ -32,6 +32,13 @@ FROM public.ecr.aws/docker/library/tomcat:9-jdk17-corretto
 
 WORKDIR /usr/local/tomcat
 
+# Tomcat's default async timeout is 30s. Large mapper operations (e.g. bulk
+# adding tree identifiers for a new tree version) can take longer than that;
+# the request is aborted with a 500 and later fails to complete the already
+# finished AsyncContext. Raise it to match the services REST client timeout.
+RUN sed -i '/<Connector port="8080"/,/\/>/ s/connectionTimeout="20000"/connectionTimeout="20000"\n               asyncTimeout="180000"/' /usr/local/tomcat/conf/server.xml \
+ && grep -q 'asyncTimeout="180000"' /usr/local/tomcat/conf/server.xml
+
 # Same config lookup layout as nsl-services.
 RUN ln -s /efs/app app-config
 
